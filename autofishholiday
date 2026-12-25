@@ -1,0 +1,624 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
+
+local LP = Players.LocalPlayer
+local ENV = (getgenv and getgenv()) or _G
+local token = {}
+ENV.__AutoFishToken = token
+
+local PROMPT_TAG = "FishingPrompt"
+local TOOL_NAME = "FishingRod"
+local MARK_NAME = "ExclamationMark"
+local GUI_NAME = "FishingMinigame"
+local LEAD = 0.08
+local VEL_SMOOTH = 25
+local MARK_RADIUS = 9
+local HOLD_EXTRA = 0.15
+local STUCK_RETRY = 20
+local BLOCKERS = { "HoldingPresent", "DoingEmote", "Freeze", "Slowed", "Ragdoll" }
+
+local VIM = nil
+pcall(function()
+    VIM = game:GetService("VirtualInputManager")
+end)
+
+local MGModule = nil
+pcall(function()
+    local fishing = ReplicatedStorage:FindFirstChild("Fishing")
+    local m = fishing and fishing:FindFirstChild("FishingMinigame")
+    if m and m:IsA("ModuleScript") then
+        MGModule = require(m)
+    end
+end)
+
+local mouseHeld = false
+local spaceHeld = false
+local eHeld = false
+
+local function mouseRaw(down)
+    if VIM then
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        local x = math.floor(vp.X * 0.86)
+        local y = math.floor(vp.Y * 0.82)
+        pcall(function()
+            VIM:SendMouseButtonEvent(x, y, 0, down, game, 1)
+        end)
+        return
+    end
+    if down then
+        if mouse1down then
+            pcall(mouse1down)
+        elseif mouse1click then
+            pcall(mouse1click)
+        end
+    else
+        if mouse1up then
+            pcall(mouse1up)
+        end
+    end
+end
+
+local function mouseHold(down)
+    if mouseHeld == down then
+        return
+    end
+    mouseHeld = down
+    mouseRaw(down)
+end
+
+local function spaceRaw(down)
+    if VIM then
+        pcall(function()
+            VIM:SendKeyEvent(down, Enum.KeyCode.Space, false, game)
+        end)
+        return
+    end
+    if down then
+        if keypress then
+            pcall(keypress, Enum.KeyCode.Space, true)
+        end
+    else
+        if keyrelease then
+            pcall(keyrelease, Enum.KeyCode.Space)
+        end
+    end
+end
+
+local function spaceHold(down)
+    if spaceHeld == down then
+        return
+    end
+    spaceHeld = down
+    spaceRaw(down)
+end
+
+local function keyRaw(down)
+    if VIM then
+        pcall(function()
+            VIM:SendKeyEvent(down, Enum.KeyCode.E, false, game)
+        end)
+        return
+    end
+    if down then
+        if keypress then
+            pcall(keypress, Enum.KeyCode.E, true)
+        end
+    else
+        if keyrelease then
+            pcall(keyrelease, Enum.KeyCode.E)
+        end
+    end
+end
+
+local function keyE(down)
+    if eHeld == down then
+        return
+    end
+    eHeld = down
+    keyRaw(down)
+end
+
+local function setPressed(down)
+    mouseHold(down)
+    spaceHold(down)
+    if MGModule then
+        pcall(function()
+            MGModule.Pressed = down
+        end)
+    end
+end
+
+local function releaseAll()
+    mouseHold(false)
+    spaceHold(false)
+    keyE(false)
+    if MGModule then
+        pcall(function()
+            MGModule.Pressed = false
+        end)
+    end
+end
+
+-- state
+
+local enabled = true
+local st = {
+    eHeldUntil = 0,
+    nextCastAt = 0,
+    castAttempts = 0,
+    mark = nil,
+    markTries = 0,
+    lastClickAt = 0,
+    clickReleaseAt = 0,
+    prevFish = nil,
+    fishVel = 0,
+    lastActivity = os.clock(),
+    reequipping = false,
+    status = "",
+}
+
+-- gui
+
+local playerGui = LP:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("AutoFishGui")
+if oldGui then
+    oldGui:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoFishGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Name = "Holder"
+frame.Size = UDim2.fromOffset(268, 62)
+frame.Position = UDim2.fromOffset(24, 110)
+frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+frame.BackgroundTransparency = 0.08
+frame.BorderSizePixel = 0
+frame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(70, 76, 94)
+stroke.Thickness = 1
+stroke.Transparency = 0.35
+stroke.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.BackgroundTransparency = 1
+title.Position = UDim2.fromOffset(12, 8)
+title.Size = UDim2.fromOffset(96, 20)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.TextColor3 = Color3.fromRGB(240, 242, 248)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "AutoFish"
+title.Parent = frame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Name = "Status"
+statusLabel.BackgroundTransparency = 1
+statusLabel.Position = UDim2.fromOffset(12, 33)
+statusLabel.Size = UDim2.new(1, -24, 0, 16)
+statusLabel.Font = Enum.Font.Code
+statusLabel.TextSize = 11
+statusLabel.TextColor3 = Color3.fromRGB(150, 158, 178)
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Text = "..."
+statusLabel.Parent = frame
+
+local ON_COLOR = Color3.fromRGB(46, 184, 92)
+local OFF_COLOR = Color3.fromRGB(120, 124, 136)
+
+local toggle = Instance.new("TextButton")
+toggle.Name = "Toggle"
+toggle.AutoButtonColor = true
+toggle.Position = UDim2.new(1, -72, 0, 14)
+toggle.Size = UDim2.fromOffset(60, 30)
+toggle.BackgroundColor3 = ON_COLOR
+toggle.BorderSizePixel = 0
+toggle.Font = Enum.Font.GothamBold
+toggle.TextSize = 14
+toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggle.Text = "ON"
+toggle.Parent = frame
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 8)
+toggleCorner.Parent = toggle
+
+local function setStatus(text)
+    if st.status ~= text then
+        st.status = text
+        statusLabel.Text = text
+    end
+end
+
+local function refreshToggle()
+    toggle.Text = enabled and "ON" or "OFF"
+    toggle.BackgroundColor3 = enabled and ON_COLOR or OFF_COLOR
+end
+
+local function resetRunState()
+    st.eHeldUntil = 0
+    st.mark = nil
+    st.markTries = 0
+    st.lastClickAt = 0
+    st.clickReleaseAt = 0
+    st.prevFish = nil
+    st.fishVel = 0
+    st.lastActivity = os.clock()
+end
+
+toggle.MouseButton1Click:Connect(function()
+    enabled = not enabled
+    refreshToggle()
+    if not enabled then
+        releaseAll()
+        resetRunState()
+        setStatus("выкл")
+    else
+        st.castAttempts = 0
+        st.nextCastAt = 0
+        setStatus("...")
+    end
+end)
+
+-- drag
+
+local dragging = false
+local dragInput = nil
+local dragStart = nil
+local startPos = nil
+
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+frame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+local dragConn = UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+-- world helpers
+
+local function findPrompt()
+    local char = LP.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local origin = hrp and hrp.Position
+    local best, bestDist = nil, math.huge
+    for _, p in ipairs(CollectionService:GetTagged(PROMPT_TAG)) do
+        if p:IsA("ProximityPrompt") and p.Enabled and p.Parent then
+            local part = p.Parent
+            if part:IsA("BasePart") then
+                local d = origin and (part.Position - origin).Magnitude or 0
+                if d < bestDist then
+                    best, bestDist = p, d
+                end
+            elseif not best then
+                best = p
+            end
+        end
+    end
+    return best
+end
+
+local function findFxFolder()
+    local thrown = workspace:FindFirstChild("Thrown")
+    return thrown and thrown:FindFirstChild("FishingFX")
+end
+
+local function countPanels()
+    local fx = findFxFolder()
+    if not fx then
+        return 0
+    end
+    local n = 0
+    for _, c in ipairs(fx:GetChildren()) do
+        if c.Name == "FishingMinigamePanel" and c:IsA("BasePart") then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function findNibbleMark()
+    local fx = findFxFolder()
+    if not fx then
+        return nil
+    end
+    local char = LP.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        return nil
+    end
+    local hp = hrp.Position
+    local best, bestDist = nil, MARK_RADIUS
+    for _, c in ipairs(fx:GetChildren()) do
+        if c.Name == MARK_NAME and c:IsA("Model") then
+            local ok, pos = pcall(function()
+                return c:GetPivot().Position
+            end)
+            if ok then
+                local d = (pos - hp).Magnitude
+                if d <= bestDist then
+                    best, bestDist = c, d
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function findLocalMinigame()
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then
+        return nil, nil, "no pg"
+    end
+    local fbFish, fbHook, fbTag = nil, nil, nil
+    local count = 0
+    local tags = {}
+    for _, g in ipairs(pg:GetChildren()) do
+        if g.Name == GUI_NAME then
+            local cls = g.ClassName
+            local okEnabled, isEnabled = pcall(function()
+                return g.Enabled
+            end)
+            local okAot, aot = pcall(function()
+                return g.AlwaysOnTop
+            end)
+            local root = g:FindFirstChild("Root")
+            local bar = root and root:FindFirstChild("Bar")
+            local track = bar and bar:FindFirstChild("Track")
+            local fish = track and track:FindFirstChild("Fish")
+            local hook = track and track:FindFirstChild("Hook")
+            if okEnabled and isEnabled and fish and hook then
+                count = count + 1
+                local tag = string.format("%s%s", cls:sub(1, 4), okAot and aot and "+" or "-")
+                table.insert(tags, tag)
+                if not fbFish then
+                    fbFish, fbHook, fbTag = fish, hook, tag
+                end
+                if okAot and aot == true then
+                    return fish, hook, tag .. ("/" .. count)
+                end
+                if g:IsA("ScreenGui") then
+                    return fish, hook, tag .. ("/" .. count)
+                end
+            end
+        end
+    end
+    if fbFish then
+        return fbFish, fbHook, fbTag .. ("/" .. count)
+    end
+    return nil, nil, "g0"
+end
+
+local function equipRod()
+    local char = LP.Character
+    if not char or char:FindFirstChild(TOOL_NAME) then
+        return
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local pack = LP:FindFirstChildOfClass("Backpack")
+    local tool = pack and pack:FindFirstChild(TOOL_NAME)
+    if hum and tool then
+        hum:EquipTool(tool)
+    end
+end
+
+local function reequipRod()
+    if st.reequipping then
+        return
+    end
+    st.reequipping = true
+    task.spawn(function()
+        local char = LP.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and char:FindFirstChild(TOOL_NAME) then
+            hum:UnequipTools()
+            task.wait(0.3)
+        end
+        equipRod()
+        st.reequipping = false
+    end)
+end
+
+local function blocked(char)
+    for _, n in ipairs(BLOCKERS) do
+        if char:FindFirstChild(n) then
+            return true
+        end
+    end
+    return false
+end
+
+-- main tick
+
+local function tick(dt)
+    local now = os.clock()
+    if not enabled then
+        if mouseHeld or spaceHeld or eHeld then
+            releaseAll()
+        end
+        return
+    end
+
+    local char = LP.Character
+    if not char or not char:FindFirstChildOfClass("Humanoid") then
+        releaseAll()
+        st.eHeldUntil = 0
+        setStatus("нет персонажа")
+        return
+    end
+
+    local fishLbl, hookLbl, guiTag = findLocalMinigame()
+    if fishLbl then
+        st.lastActivity = now
+        st.eHeldUntil = 0
+        keyE(false)
+        st.clickReleaseAt = 0
+
+        local fish = 1 - fishLbl.Position.Y.Scale
+        local hook = 1 - hookLbl.Position.Y.Scale
+        local size = hookLbl.Size.Y.Scale
+        if st.prevFish then
+            local raw = (fish - st.prevFish) / dt
+            st.fishVel = st.fishVel + (raw - st.fishVel) * (1 - math.exp(-VEL_SMOOTH * dt))
+        else
+            st.fishVel = 0
+        end
+        st.prevFish = fish
+        local want = (fish + st.fishVel * LEAD) > (hook + size * 0.5)
+        setPressed(want)
+        setStatus(string.format("mg %s %s %s F%.2f H%.2f S%.2f", want and "H" or "r", guiTag, MGModule and "M" or "-", fish, hook, size))
+        return
+    end
+
+    st.prevFish = nil
+    st.fishVel = 0
+
+    if st.clickReleaseAt ~= 0 and now >= st.clickReleaseAt then
+        st.clickReleaseAt = 0
+        mouseHold(false)
+    end
+
+    local mark = findNibbleMark()
+    if mark then
+        setStatus("поклёвка — клик")
+        st.lastActivity = now
+        if st.mark ~= mark then
+            st.mark = mark
+            st.markTries = 0
+            st.lastClickAt = 0
+        end
+        if st.clickReleaseAt == 0 and now - st.lastClickAt >= 0.32 and st.markTries < 4 then
+            st.markTries = st.markTries + 1
+            st.lastClickAt = now
+            mouseHold(true)
+            st.clickReleaseAt = now + 0.06
+        end
+        return
+    end
+
+    st.mark = nil
+
+    if st.clickReleaseAt == 0 then
+        setPressed(false)
+    end
+
+    if st.eHeldUntil ~= 0 then
+        if now >= st.eHeldUntil then
+            st.eHeldUntil = 0
+            keyE(false)
+            st.nextCastAt = now + 1.1
+        end
+        setStatus("заброс")
+        return
+    end
+
+    local prompt = findPrompt()
+    if prompt then
+        st.lastActivity = now
+        if now < st.nextCastAt then
+            setStatus("пауза")
+            return
+        end
+        if blocked(char) then
+            setStatus("ждём...")
+            st.nextCastAt = now + 0.3
+            return
+        end
+        if not char:FindFirstChild(TOOL_NAME) then
+            equipRod()
+            st.nextCastAt = now + 0.4
+            setStatus("экипировка")
+            return
+        end
+
+        st.castAttempts = st.castAttempts + 1
+        local hold = (prompt.HoldDuration or 0.375) + HOLD_EXTRA
+        if st.castAttempts % 2 == 1 and VIM then
+            keyE(true)
+            st.eHeldUntil = now + hold
+        else
+            pcall(function()
+                prompt:InputHoldBegin()
+            end)
+            task.delay(hold, function()
+                pcall(function()
+                    prompt:InputHoldEnd()
+                end)
+            end)
+        end
+        st.nextCastAt = now + hold + 1.2
+        setStatus("заброс")
+        return
+    end
+
+    if now - st.lastActivity > STUCK_RETRY and now >= st.nextCastAt and not st.reequipping and not blocked(char) then
+        reequipRod()
+        st.lastActivity = now
+        st.nextCastAt = now + 1.5
+        setStatus("переэкип")
+        return
+    end
+
+    local panels = countPanels()
+    if panels > 0 then
+        setStatus("панель x" .. panels .. " GUI не найден")
+    else
+        setStatus("ждём поклёвку")
+    end
+end
+
+task.spawn(function()
+    while ENV.__AutoFishToken == token do
+        local dt = RunService.RenderStepped:Wait()
+        if ENV.__AutoFishToken ~= token then
+            break
+        end
+        dt = math.clamp(dt, 1 / 240, 0.05)
+        local ok, err = pcall(tick, dt)
+        if not ok then
+            releaseAll()
+            setStatus("err: " .. tostring(err))
+        end
+    end
+    releaseAll()
+    pcall(function()
+        dragConn:Disconnect()
+        gui:Destroy()
+    end)
+end)
