@@ -1,0 +1,391 @@
+local TAB_NAME = "C Combo Macro Final 5"
+local ID_PREFIX = "cmf5_"
+
+local previous = _G.MatchaComboMacroFinal5
+if previous and type(previous.stopTasks) == "function" then
+    pcall(previous.stopTasks)
+end
+if _G.MatchaComboMacroFinal4 and type(_G.MatchaComboMacroFinal4.stop) == "function" then
+    pcall(_G.MatchaComboMacroFinal4.stop)
+end
+if _G.MatchaComboMacroFinal3Fix and type(_G.MatchaComboMacroFinal3Fix.stop) == "function" then
+    pcall(_G.MatchaComboMacroFinal3Fix.stop)
+end
+if _G.MatchaComboMacroFinal3 and type(_G.MatchaComboMacroFinal3.stop) == "function" then
+    pcall(_G.MatchaComboMacroFinal3.stop)
+end
+if _G.MatchaComboMacroFinal2 and type(_G.MatchaComboMacroFinal2.stop) == "function" then
+    pcall(_G.MatchaComboMacroFinal2.stop)
+end
+if _G.MatchaComboMacroFinal and type(_G.MatchaComboMacroFinal.stop) == "function" then
+    pcall(_G.MatchaComboMacroFinal.stop)
+end
+if _G.MatchaComboMacroV2 and type(_G.MatchaComboMacroV2.stop) == "function" then
+    pcall(_G.MatchaComboMacroV2.stop)
+end
+if _G.MatchaComboMacro and type(_G.MatchaComboMacro.stop) == "function" then
+    pcall(_G.MatchaComboMacro.stop)
+end
+
+local shared
+if previous and type(previous.shared) == "table" then
+    shared = previous.shared
+else
+    shared = {
+        keyWidget = nil,
+        dashWidget = nil,
+        busy = false,
+        runId = nil
+    }
+end
+
+local myRunId = {}
+shared.runId = myRunId
+shared.busy = false
+
+local keyNameToVK = {
+    A = 0x41, B = 0x42, C = 0x43, D = 0x44, E = 0x45, F = 0x46,
+    G = 0x47, H = 0x48, I = 0x49, J = 0x4A, K = 0x4B, L = 0x4C,
+    M = 0x4D, N = 0x4E, O = 0x4F, P = 0x50, Q = 0x51, R = 0x52,
+    S = 0x53, T = 0x54, U = 0x55, V = 0x56, W = 0x57, X = 0x58,
+    Y = 0x59, Z = 0x5A,
+    Zero = 0x30, One = 0x31, Two = 0x32, Three = 0x33, Four = 0x34,
+    Five = 0x35, Six = 0x36, Seven = 0x37, Eight = 0x38, Nine = 0x39,
+    Space = 0x20, Tab = 0x09, Backspace = 0x08, Return = 0x0D, Escape = 0x1B,
+    LeftShift = 0xA0, RightShift = 0xA1, LeftControl = 0xA2, RightControl = 0xA3,
+    LeftAlt = 0xA4, RightAlt = 0xA5,
+    MouseButton1 = 0x01, MouseButton2 = 0x02, MouseButton3 = 0x04,
+    F1 = 0x70, F2 = 0x71, F3 = 0x72, F4 = 0x73, F5 = 0x74, F6 = 0x75,
+    F7 = 0x76, F8 = 0x77, F9 = 0x78, F10 = 0x79, F11 = 0x7A, F12 = 0x7B
+}
+
+local function resolveVK(key)
+    if type(key) == "number" then
+        return key
+    end
+    if key == nil then
+        return nil
+    end
+    local ok, name = pcall(function()
+        return key.Name
+    end)
+    if ok and name then
+        return keyNameToVK[name]
+    end
+    return nil
+end
+
+local function readBool(id)
+    local ok, value = pcall(UI.GetValue, id)
+    return ok and value == true
+end
+
+local function readNumber(id, fallback)
+    local ok, value = pcall(UI.GetValue, id)
+    if ok and type(value) == "number" then
+        return value
+    end
+    return fallback
+end
+
+local function uiExists()
+    local ok, value = pcall(UI.GetValue, ID_PREFIX .. "enabled")
+    return ok and value ~= nil
+end
+
+local function widgetHeld(widget)
+    if not widget then
+        return false
+    end
+    local ok, key = pcall(function()
+        return widget:GetKey()
+    end)
+    if not ok or not key then
+        return false
+    end
+    local vk = resolveVK(key)
+    if not vk or vk <= 0 then
+        return false
+    end
+    local pressedOk, pressed = pcall(iskeypressed, vk)
+    return pressedOk and pressed == true
+end
+
+local function keyHeld()
+    if shared.keyWidget then
+        return widgetHeld(shared.keyWidget)
+    end
+    local ok, pressed = pcall(iskeypressed, 0x43)
+    return ok and pressed == true
+end
+
+local function dashHeld()
+    if not readBool(ID_PREFIX .. "dash_guard") then
+        return false
+    end
+    if shared.dashWidget then
+        return widgetHeld(shared.dashWidget)
+    end
+    local ok, pressed = pcall(iskeypressed, 0x51)
+    return ok and pressed == true
+end
+
+local function getCharacterParts()
+    local players = nil
+    pcall(function()
+        players = game:GetService("Players")
+    end)
+    local ok, humanoid, hrp = pcall(function()
+        local player = players and players.LocalPlayer
+        local character = player and player.Character
+        if not character then
+            return nil, nil
+        end
+        return character:FindFirstChildOfClass("Humanoid"), character:FindFirstChild("HumanoidRootPart")
+    end)
+    if ok then
+        return humanoid, hrp
+    end
+    return nil, nil
+end
+
+local function getVelocityY(part)
+    local ok, velocity = pcall(function()
+        return part.AssemblyLinearVelocity
+    end)
+    if ok and velocity then
+        return velocity.Y, velocity
+    end
+    return 0, nil
+end
+
+local function applyVelocityY(part, x, y, z)
+    pcall(function()
+        part.AssemblyLinearVelocity = Vector3.new(x, y, z)
+    end)
+end
+
+local function releaseInputs()
+    pcall(keyrelease, 0x20)
+    pcall(mouse1release)
+end
+
+local function runMacro(force)
+    if shared.runId ~= myRunId or shared.busy then
+        return
+    end
+    if not force then
+        if not readBool(ID_PREFIX .. "enabled") then
+            return
+        end
+        local activeOk, isActive = pcall(isrbxactive)
+        if activeOk and isActive == false then
+            return
+        end
+    end
+    if dashHeld() then
+        return
+    end
+
+    shared.busy = true
+    task.spawn(function()
+        local function active()
+            return shared.runId == myRunId
+        end
+
+        local ok = pcall(function()
+            local preDelay = readNumber(ID_PREFIX .. "delay", 17) / 1000
+            local jumpPower = readNumber(ID_PREFIX .. "jump", 42)
+            local spaceHold = readNumber(ID_PREFIX .. "space_hold", 60) / 1000
+            local jumpWait = readNumber(ID_PREFIX .. "jump_wait", 1500) / 1000
+
+            if preDelay < 0 then
+                preDelay = 0
+            end
+            if preDelay < 0.017 then
+                preDelay = 0.017
+            end
+            if spaceHold < 0.02 then
+                spaceHold = 0.02
+            end
+            if jumpWait < 0.2 then
+                jumpWait = 0.2
+            end
+
+            if active() then
+                pcall(mouse1press)
+                wait(0.02)
+                pcall(mouse1release)
+            end
+
+            if active() and preDelay > 0 then
+                wait(preDelay)
+            end
+
+            if active() then
+                local _, hrpBefore = getCharacterParts()
+                local lastVy = 0
+                if hrpBefore then
+                    lastVy = getVelocityY(hrpBefore)
+                end
+
+                pcall(keypress, 0x20)
+                local started = tick()
+                local deadline = started + jumpWait
+                local released = false
+                local detectTime = nil
+                local quietSince = nil
+
+                while active() and tick() < deadline do
+                    local now = tick()
+                    local elapsed = now - started
+                    if not released and elapsed >= spaceHold then
+                        pcall(keyrelease, 0x20)
+                        released = true
+                    end
+
+                    local _, hrp = getCharacterParts()
+                    if hrp then
+                        local vy, velocity = getVelocityY(hrp)
+                        if velocity then
+                            local high = vy > 5 and vy > jumpPower + 1.5
+                            local rose = vy > 25 and vy > lastVy + 15
+                            if high or (not detectTime and rose) then
+                                if not detectTime then
+                                    detectTime = now
+                                end
+                                applyVelocityY(hrp, velocity.X, jumpPower, velocity.Z)
+                                quietSince = nil
+                            elseif detectTime then
+                                if vy <= 0.5 then
+                                    if not quietSince then
+                                        quietSince = now
+                                    end
+                                    if now - quietSince >= 0.15 then
+                                        break
+                                    end
+                                else
+                                    quietSince = nil
+                                end
+                                if now - detectTime >= 1.2 then
+                                    break
+                                end
+                            end
+                            lastVy = vy
+                        end
+                    end
+                    wait(0.005)
+                end
+
+                if not released then
+                    pcall(keyrelease, 0x20)
+                end
+            end
+        end)
+
+        if not ok then
+            pcall(keyrelease, 0x20)
+            pcall(mouse1release)
+        end
+        if shared.runId == myRunId then
+            shared.busy = false
+        end
+    end)
+end
+
+local function registerUI()
+    shared.keyWidget = nil
+    shared.dashWidget = nil
+
+    local ok, err = pcall(UI.AddTab, TAB_NAME, function(tab)
+        local sec = tab:Section("Macro Final 5", "Left")
+        sec:Toggle(ID_PREFIX .. "enabled", "Enabled", true)
+        local kb = sec:Keybind(ID_PREFIX .. "key", 0x43, "click")
+        if kb then
+            shared.keyWidget = kb
+            pcall(function()
+                kb:AddToHotkey("C Macro", ID_PREFIX .. "enabled")
+            end)
+        end
+        sec:SliderInt(ID_PREFIX .. "delay", "Delay before jump (ms)", 0, 2000, 17)
+        sec:Tip("Minimum effective delay is 17 ms (1 frame) to avoid the M1/Space race")
+        sec:SliderInt(ID_PREFIX .. "jump", "Jump Power (reduced)", 10, 100, 44)
+        sec:SliderInt(ID_PREFIX .. "space_hold", "Space hold (ms)", 20, 300, 60)
+        sec:SliderInt(ID_PREFIX .. "jump_wait", "Jump wait (ms)", 200, 5000, 1500)
+        sec:Tip("Max time to wait for jump to start (lag / attack lock)")
+        sec:Toggle(ID_PREFIX .. "dash_guard", "Dash Guard (skip trigger while dashing)", true)
+        local dkb = sec:Keybind(ID_PREFIX .. "dash_key", 0x51, "hold")
+        if dkb then
+            shared.dashWidget = dkb
+        end
+        sec:Tip("In-game dash key (Q). Only blocks macro start while held; an already started jump is always clamped")
+    end)
+    return ok, err
+end
+
+local function stopTasks()
+    shared.runId = nil
+    shared.busy = false
+    releaseInputs()
+end
+
+local function stopAll()
+    stopTasks()
+    if shared.keyWidget then
+        pcall(function()
+            shared.keyWidget:RemoveFromHotkey()
+        end)
+    end
+    pcall(function()
+        UI.RemoveTab(TAB_NAME)
+    end)
+    shared.keyWidget = nil
+    shared.dashWidget = nil
+    if _G.MatchaComboMacroFinal5 and _G.MatchaComboMacroFinal5.shared == shared then
+        _G.MatchaComboMacroFinal5 = nil
+    end
+end
+
+_G.MatchaComboMacroFinal5 = {
+    shared = shared,
+    stopTasks = stopTasks,
+    stop = stopAll,
+    registerUI = registerUI
+}
+
+if not uiExists() then
+    registerUI()
+end
+
+task.spawn(function()
+    local triggerWasDown = false
+    while shared.runId == myRunId do
+        local active = false
+        if readBool(ID_PREFIX .. "enabled") then
+            active = keyHeld()
+        end
+        if active and not triggerWasDown then
+            runMacro(false)
+        end
+        triggerWasDown = active
+        wait(0.005)
+    end
+end)
+
+task.spawn(function()
+    local missingSince = nil
+    while shared.runId == myRunId do
+        if uiExists() then
+            missingSince = nil
+        else
+            local now = tick()
+            if not missingSince then
+                missingSince = now
+            elseif now - missingSince >= 1 then
+                missingSince = nil
+                registerUI()
+            end
+        end
+        wait(0.25)
+    end
+end)
