@@ -100,7 +100,7 @@ table.insert(activeConnections, uisEnded)
 local Window = Rayfield:CreateWindow({
    Name = "TSB Movement Hook",
    LoadingTitle = "Загрузка скрипта...",
-   LoadingSubtitle = "by 90opp & ENI (V6 Math Engine)",
+   LoadingSubtitle = "(V6 Math Engine)",
    ConfigurationSaving = { Enabled = false },
    KeySystem = false,
 })
